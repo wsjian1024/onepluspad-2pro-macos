@@ -703,7 +703,7 @@ constexpr uint32_t kScanWaitMsDefault = 12000;    // how long the scan itself ma
 // hardware mode (WMI_PDEV_SET_HW_MODE, "two bands at once"), four radio parameters, the chain masks, and the channel list its
 // regulatory event allows (WMI_SCAN_CHAN_LIST). Its virtual device is never created with an all-zero address either: a host
 // that has none of its own makes a locally administered one. Facts of the same Ubuntu tree (§3), behaviour only.
-constexpr uint32_t kWmiHwModeDbs = 1;             // the mode a single-radio chip of this family is put in
+constexpr uint32_t kWmiHwModeDbs = 1;             // ath12k's mode for this family, used when the firmware lists none
 constexpr uint32_t kWmiPdevParamTxChainMask = 0x01, kWmiPdevParamRxChainMask = 0x02, kWmiPdevParamDynamicBw = 0x0a,
                    kWmiPdevParamPmfQos = 0x22, kWmiPdevParamArpAcOverride = 0x23, kWmiPdevParamMeshMcastEnable = 0x8f;
 // The address a virtual device takes when the firmware reports none: locally administered (bit 1 of the first byte), not a

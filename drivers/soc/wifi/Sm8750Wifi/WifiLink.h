@@ -204,7 +204,7 @@ struct Link {
   uint32_t pending = kLinkSendNothing;
   uint64_t deadline = 0, settle = 0, extSettle = 0, began = 0;
   bool macConfigSeen = false, macConfigSent = false;
-  uint32_t concurrentScanConfig = 0, firmwareModeConfig = 0;
+  uint32_t concurrentScanConfig = 0, firmwareModeConfig = 0, macConfigModeSent = 0;
   bool ext2Seen = false;          // the second extended capability event: the last the firmware sends before it waits
   bool scanStarted = false, scanCompleted = false, scanTimedOut = false, stopped = false, deleted = false;
   uint32_t scanReason = 0, scanChannels = 0, scanEventsSeen = 0;
@@ -446,7 +446,8 @@ inline bool sendPending(Link &link, uint64_t nowMs)
     rc = send(link, 0, [](uint8_t *at, uint32_t capacity) { return htcBuildSetupComplete(at, capacity); });
     if (rc == 1) enter(link, kLinkCapability, nowMs);
     break;
-  case kLinkSendMacConfig:
+  case kLinkSendMacConfig: {
+    const uint32_t modeConfig = link.firmwareModeConfig & ~(1u << 26);  // ASYNC_SBS
     rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
       WmiWriter w;
       // SET_MAC_CONFIG directly follows SET_HW_MODE in the WCN7860 command and tag tables.
@@ -455,15 +456,17 @@ inline bool sendPending(Link &link, uint64_t nowMs)
       if (cmd) {
         wmiPut(cmd, 0, kWmiPdevIdSoc);
         wmiPut(cmd, 1, link.concurrentScanConfig);
-        wmiPut(cmd, 2, link.firmwareModeConfig & ~(1u << 26));  // ASYNC_SBS
+        wmiPut(cmd, 2, modeConfig);
       }
       return wmiEnd(w);
     });
     if (rc != 1) return false;
     link.macConfigSent = true;
+    link.macConfigModeSent = modeConfig;
     link.pending = kLinkSendNothing;
     afterPre(link, kLinkHwMode, nowMs);
     return true;
+  }
   case kLinkSendInit: {
     const uint32_t chains = chainMaskOf(link.caps.rfChains);
     rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
@@ -534,16 +537,21 @@ inline bool sendPending(Link &link, uint64_t nowMs)
     }
     break;
   }
-  case kLinkSendHwMode:
-    rc = send(link, uint8_t(link.endpoint), [](uint8_t *at, uint32_t capacity) {
+  case kLinkSendHwMode: {
+    // The best of the modes the firmware lists, ranked as ath12k_hw_mode_pri_map (WifiWmi.h); DBS when it lists none.
+    // WCN7860's firmware lists only SINGLE and DBS_OR_SBS, whose two MACs split 5 GHz at 5320 MHz: in DBS a station on
+    // 5 GHz low and AWDL on 149 share one MAC and time-slice.
+    const uint32_t mode = link.caps.modeCount ? link.caps.hwMode : kWmiHwModeDbs;
+    rc = send(link, uint8_t(link.endpoint), [mode](uint8_t *at, uint32_t capacity) {
       WmiWriter w;
-      return assocBuildSetHwMode(w, at, capacity, kWmiHwModeDbs);
+      return assocBuildSetHwMode(w, at, capacity, mode);
     });
     if (rc == 1) {
       link.hwModeSent = true;
       link.pace = nowMs + link.options.paceMs;
     }
     break;
+  }
   case kLinkSendPdevParam: {
     PdevParam plan[kPdevParamCount];
     const uint32_t count = pdevParamPlan(plan, kPdevParamCount, chainMaskOf(link.caps.rfChains));

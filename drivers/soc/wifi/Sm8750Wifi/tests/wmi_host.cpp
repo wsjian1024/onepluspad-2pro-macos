@@ -192,6 +192,10 @@ struct Firmware {
   uint32_t refuseCountry = 0, chanLists = 0;
   std::vector<std::string> countriesAsked;
   uint32_t hwModeIndex = 0, hwModePdev = 0, hwModeBands = 0, hwModeStatus = 0;
+  // The extended capability event's mode list ((mode, MAC map) rows; none by default) and its firmware mode config word,
+  // and the mode config word SET_MAC_CONFIG carried back
+  std::vector<std::pair<uint32_t, uint32_t>> extModes;
+  uint32_t extFwModeConfig = 0, macConfigMode = 0;
   uint32_t paramsSeen = 0, chanListCount = 0, chanListFlags = 0, chanListPdev = 0;
   std::vector<std::pair<uint32_t, uint32_t>> params;     // (parameter, value) in the order they arrived
   std::vector<std::pair<uint32_t, uint32_t>> chanEntries;   // (frequency, information word)
@@ -374,8 +378,30 @@ struct Firmware {
     if (!sendExtended) return;
     // What the firmware really sends behind it, and what its own host waits for before the initialisation.
     uint8_t ext[32] = {};
-    put32(ext, 16u | uint32_t(kWmiTagServiceReadyExtEvent) << kWmiTlvTagShift);
-    event(kWmiEvtServiceReadyExt, ext, 4 + 16);
+    std::vector<uint8_t> full;
+    auto push = [&full](uint32_t v) { full.resize(full.size() + 4); put32(full.data() + full.size() - 4, v); };
+    push(16u | uint32_t(kWmiTagServiceReadyExtEvent) << kWmiTlvTagShift);
+    push(0);
+    push(extFwModeConfig);
+    push(0);
+    push(0);
+    if (!extModes.empty()) {
+      push(8u | uint32_t(kWmiTagSocMacPhyHwModeCaps) << kWmiTlvTagShift);
+      push(uint32_t(extModes.size()));
+      push(0);
+      push(4u | uint32_t(kWmiTagSocHalRegCapabilities) << kWmiTlvTagShift);
+      push(2);
+      push(uint32_t(extModes.size() * 16) | uint32_t(kWmiTagArrayStruct) << kWmiTlvTagShift);
+      for (const auto &m : extModes) {
+        push(12u | uint32_t(kWmiTagHwModeCapabilities) << kWmiTlvTagShift);
+        push(m.first);
+        push(m.second);
+        push(0);
+      }
+      push(uint32_t(kWmiTagArrayStruct) << kWmiTlvTagShift);
+      push(uint32_t(kWmiTagArrayStruct) << kWmiTlvTagShift);
+    }
+    event(kWmiEvtServiceReadyExt, full.data(), uint32_t(full.size()));
     put32(ext, 16u | uint32_t(kWmiTagServiceReadyExt2Event) << kWmiTlvTagShift);
     event(kWmiEvtServiceReadyExt2, ext, 4 + 16);
   }
@@ -568,6 +594,7 @@ struct Firmware {
       uint32_t size = 0;
       const uint8_t *cmd = wmiFind(tlvs, left, uint32_t(kWmiTagPdevSetHwModeCmd) + 1, &size);
       CHECK(cmd && size == 3 * 4);
+      if (cmd) macConfigMode = wmiGet(cmd, 2);
       return;
     }
     case kWmiCmdSetCurrentCountry: {   // The radio and the two characters; answered by a regulatory event
@@ -1061,6 +1088,25 @@ static void testLadder()
 // ====================================================== the radio's set-up before the virtual device (P22, section 10.27)
 static void testRadioSetup()
 {
+  {   // WCN7860's firmware lists SINGLE and DBS_OR_SBS only: the radio is put in DBS_OR_SBS, not in a DBS it never offered
+    Host h;
+    h.firmware.extModes = {{0u, 0x1u}, {5u, 0x3u}};
+    CHECK(h.start());
+    h.begin(LinkOptions{});
+    h.firmware.sendReady();
+    CHECK(h.run(800) == kLinkDone);
+    CHECK(h.firmware.hwModeSeen && h.firmware.hwModeIndex == 5u);
+    CHECK(h.link.caps.modeCount == 2 && h.link.caps.hwMode == 5u);
+  }
+  {   // a firmware that also lists DBS gets DBS, the mode ath12k ranks above DBS_OR_SBS
+    Host h;
+    h.firmware.extModes = {{0u, 0x1u}, {1u, 0x3u}, {5u, 0x3u}};
+    CHECK(h.start());
+    h.begin(LinkOptions{});
+    h.firmware.sendReady();
+    CHECK(h.run(800) == kLinkDone);
+    CHECK(h.firmware.hwModeSeen && h.firmware.hwModeIndex == kWmiHwModeDbs);
+  }
   {   // the whole order: the hardware mode, the six parameters, the regulatory event, the channel list, the device, the scan
     Host h;
     CHECK(h.start());

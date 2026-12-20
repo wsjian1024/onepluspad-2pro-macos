@@ -3057,7 +3057,7 @@ void appendf(char *buf, size_t cap, size_t &at, const char *fmt, ...)
 // Static: only the ladder thread runs level 6, and its stack is kept small.
 char gCapsModes[160], gCapsMacs[320], gCapsServices[160];
 
-void publishCapsReport(IOService *owner, const WmiServiceReady &c)
+void publishCapsReport(IOService *owner, const WmiServiceReady &c, uint32_t firmwareModeConfig, uint32_t macConfigMode)
 {
   size_t at = 0;
   gCapsModes[0] = '\0';
@@ -3066,6 +3066,7 @@ void publishCapsReport(IOService *owner, const WmiServiceReady &c)
   appendf(gCapsModes, sizeof gCapsModes, at, " chosen=%u sbs=", c.hwMode);
   if (c.sbsSeen) appendf(gCapsModes, sizeof gCapsModes, at, "%u:%u", c.sbsHwMode, c.sbsLowerEnd);
   else appendf(gCapsModes, sizeof gCapsModes, at, "none");
+  appendf(gCapsModes, sizeof gCapsModes, at, " fwmode=%#x sent=%#x", firmwareModeConfig, macConfigMode);
   at = 0;
   gCapsMacs[0] = '\0';
   for (uint32_t i = 0; i < c.macCount; ++i)
@@ -3202,7 +3203,7 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
        "%u scan channel(s), %u radio(s), chain mask %#x, %u memory request(s)",
        gLink.caps.rfChains, gLink.caps.boardId, gLink.caps.htCaps, gLink.caps.vhtCaps, gLink.caps.heRadio.vht5,
        gLink.caps.sysCaps, gLink.caps.scanChannels, gLink.caps.supportedMacs, gLink.caps.chainMask, gLink.caps.memRequests);
-  publishCapsReport(owner, gLink.caps);
+  publishCapsReport(owner, gLink.caps, gLink.firmwareModeConfig, gLink.macConfigModeSent);
   if (gLink.ready.seen) {
     char mac[24] = {};
     ScanEntry asAddress;
