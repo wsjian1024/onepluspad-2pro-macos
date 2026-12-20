@@ -970,6 +970,7 @@ inline void onEvent(Link &link, const uint8_t *message, uint32_t length, uint64_
   case kWmiEvtServiceReadyExt2:
     ++link.extEvents;
     if (id == uint32_t(kWmiEvtServiceReadyExt2)) link.ext2Seen = true;
+    (void)wmiParseServiceReadyExt2(link.caps, payload, payloadLength);
     return;
   case kWmiEvtRegChanListCc:
   case kWmiEvtRegChanListCcExt:

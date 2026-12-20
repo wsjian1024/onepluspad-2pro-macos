@@ -143,7 +143,26 @@ struct WmiServiceReady {
   uint32_t regCap1 = 0, regCap2 = 0, regModes = 0;
   bool regCapsSeen = false;
   bool db2dbm = false;
+  // The whole topology and service map as the firmware reports them, for the capability report: every hardware mode with its
+  // MACs, every MAC's bands and frequency range, the SBS split of SERVICE_READY_EXT2, and service n at bit n.
+  static constexpr unsigned kModesKept = 8, kMacsKept = 12, kServiceWords = 12;
+  struct MacRow {
+    uint32_t hwMode = 0, phyId = 0, bands = 0, low = 0, high = 0;
+  };
+  uint32_t modeCount = 0, modeId[kModesKept] = {}, modePhyMap[kModesKept] = {};
+  uint32_t macCount = 0;
+  MacRow mac[kMacsKept];
+  bool sbsSeen = false;
+  uint32_t sbsHwMode = 0, sbsLowerEnd = 0;
+  uint32_t services[kServiceWords] = {};
+  uint32_t ext2ServiceWords = 0;
+  bool extServicesSeen = false;
 };
+
+inline void wmiSetService(WmiServiceReady &out, uint32_t service)
+{
+  if (service < WmiServiceReady::kServiceWords * 32) out.services[service / 32] |= 1u << (service % 32);
+}
 
 // The fields this level needs, read by their place in the structure (a firmware that sends a shorter one is not a failure: what
 // is missing stays zero and the log says so).
@@ -175,6 +194,10 @@ inline bool wmiParseServiceReady(WmiServiceReady &out, const uint8_t *payload, u
     for (unsigned i = 0; i < 4; ++i) out.serviceBitmap[i] = wmiGet(bitmap, i);
     out.bitmapSeen = true;
   }
+  // Services 0..127: 32 words of 4 bits each (WMI_SERVICE_BM_SIZE, WMI_SERVICE_BITS_IN_SIZE32 in ath12k/wmi.h).
+  for (uint32_t i = 0; bitmap && i < bitmapSize / 4 && i < 32; ++i)
+    for (uint32_t b = 0; b < 4; ++b)
+      if (wmiGet(bitmap, i) & (1u << b)) wmiSetService(out, i * 4 + b);
   return true;
 }
 
@@ -185,6 +208,15 @@ inline bool wmiParseServiceAvailable(WmiServiceReady &out, const uint8_t *payloa
   if (!ev || size < 4 * 5) return false;
   const uint32_t bit = kWmiSvcDb2Dbm - kWmiSvcExtFirst;
   out.db2dbm = (wmiGet(ev, 1 + bit / 32) >> (bit % 32)) & 1;
+  // Services 128..255 follow the segment offset, 32 per word; an ARRAY_UINT32 after the event carries 256 on
+  // (ath12k_wmi_tlv_services_parser, ath12k/wmi.c).
+  for (uint32_t i = 0; i < 4; ++i) out.services[4 + i] = wmiGet(ev, 1 + i);
+  out.extServicesSeen = true;
+  uint32_t ext2Size = 0;
+  const uint8_t *ext2 = wmiFind(payload, length, kWmiTagArrayUint32, &ext2Size);
+  out.ext2ServiceWords = ext2 ? ext2Size / 4 : 0;
+  for (uint32_t i = 0; i < out.ext2ServiceWords && 8 + i < WmiServiceReady::kServiceWords; ++i)
+    out.services[8 + i] = wmiGet(ext2, i);
   return true;
 }
 
@@ -196,6 +228,7 @@ inline const char *wmiParseServiceReadyExt(WmiServiceReady &out, const uint8_t *
   out.hwMode = out.phyMap = out.hwModeConfig = 0;
   out.regCap1 = out.regCap2 = out.regModes = 0;
   out.regCapsSeen = false;
+  out.modeCount = out.macCount = 0;
 
   WmiTlvRef fixed, modesTlv, regTlv, arrays[3];
   uint32_t arrayCount = 0;
@@ -239,6 +272,11 @@ inline const char *wmiParseServiceReadyExt(WmiServiceReady &out, const uint8_t *
     if (!map) return "empty_phy_map";
     totalMacs += unsigned(__builtin_popcount(map));
     const uint32_t id = wmiGet(row.value, 0);
+    if (out.modeCount < WmiServiceReady::kModesKept) {
+      out.modeId[out.modeCount] = id;
+      out.modePhyMap[out.modeCount] = map;
+      ++out.modeCount;
+    }
     if (id < sizeof kRank / sizeof kRank[0]) {
       if (knownModes & (1u << id)) return "duplicate_mode";
       knownModes |= 1u << id;
@@ -260,6 +298,14 @@ inline const char *wmiParseServiceReadyExt(WmiServiceReady &out, const uint8_t *
   while (wmiNext(ap, al, row)) {
     if (row.tag != kWmiTagMacPhyCapabilities || (row.length & 3u) || row.length < 5 * 4) return "mac_row";
     ++macRows;
+    if (out.macCount < WmiServiceReady::kMacsKept) {
+      WmiServiceReady::MacRow &m = out.mac[out.macCount++];
+      m.hwMode = wmiGet(row.value, 0);
+      m.phyId = wmiGet(row.value, 2);
+      m.bands = wmiGet(row.value, 4);
+      m.low = row.length >= 57 * 4 ? wmiGet(row.value, 56) : 0;
+      m.high = row.length >= 58 * 4 ? wmiGet(row.value, 57) : 0;
+    }
     if (wmiGet(row.value, 0) != out.hwMode) continue;
     const uint32_t id = wmiGet(row.value, 2);
     if (id >= phys || !(out.phyMap & (1u << id)) || (seenPhys & (1u << id))) return "mac_phy_id";
@@ -302,6 +348,31 @@ inline const char *wmiParseServiceReadyExt(WmiServiceReady &out, const uint8_t *
   out.heRadio.macRange = candidateRange;
   out.heRadio.halRange = {wmiGet(reg.value, 8), wmiGet(reg.value, 9)};
   return err;
+}
+
+// WMI_SERVICE_READY_EXT2's SBS split: struct ath12k_wmi_dbs_or_sbs_cap_params {hw_mode_id, sbs_lower_band_end_freq}
+// (ath12k/wmi.h), carried as a nested WMI_TAG_DBS_OR_SBS_CAP_EXT TLV inside one of the event's struct arrays (ath12k patch
+// "parse nested DBS/SBS capability TLVs"). Matched by its tag, so the arrays before it need not be counted.
+inline bool wmiParseServiceReadyExt2(WmiServiceReady &out, const uint8_t *payload, uint32_t length)
+{
+  out.sbsSeen = false;
+  const uint8_t *p = payload;
+  uint32_t left = length;
+  WmiTlvRef t;
+  while (wmiNext(p, left, t)) {
+    if (t.tag != kWmiTagArrayStruct) continue;
+    const uint8_t *ap = t.value;
+    uint32_t al = t.length;
+    WmiTlvRef row;
+    while (wmiNext(ap, al, row)) {
+      if (row.tag != kWmiTagDbsOrSbsCapExt || row.length < 2 * 4) continue;
+      out.sbsHwMode = wmiGet(row.value, 0);
+      out.sbsLowerEnd = wmiGet(row.value, 1);
+      out.sbsSeen = true;
+      return true;
+    }
+  }
+  return false;
 }
 
 // ------------------------------------------------------------------------------------- 602: the host's initialisation

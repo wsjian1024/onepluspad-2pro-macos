@@ -3041,6 +3041,50 @@ BoardMac boardMac(uint8_t *mac)
   return board;
 }
 
+// What the firmware says the chip can run at once: every hardware mode with its MACs, each MAC's bands and range, the SBS split,
+// and the whole service map. Concurrency (which MAC each channel lands on, P2P, NAN, MCC) is decided from these numbers.
+void appendf(char *buf, size_t cap, size_t &at, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+void appendf(char *buf, size_t cap, size_t &at, const char *fmt, ...)
+{
+  if (at + 1 >= cap) return;
+  va_list ap;
+  va_start(ap, fmt);
+  const int n = vsnprintf(buf + at, cap - at, fmt, ap);
+  va_end(ap);
+  if (n > 0) at = (at + size_t(n) < cap) ? at + size_t(n) : cap - 1;
+}
+
+// Static: only the ladder thread runs level 6, and its stack is kept small.
+char gCapsModes[160], gCapsMacs[320], gCapsServices[160];
+
+void publishCapsReport(IOService *owner, const WmiServiceReady &c)
+{
+  size_t at = 0;
+  gCapsModes[0] = '\0';
+  for (uint32_t i = 0; i < c.modeCount; ++i)
+    appendf(gCapsModes, sizeof gCapsModes, at, "%s%u:%#x", i ? "," : "", c.modeId[i], c.modePhyMap[i]);
+  appendf(gCapsModes, sizeof gCapsModes, at, " chosen=%u sbs=", c.hwMode);
+  if (c.sbsSeen) appendf(gCapsModes, sizeof gCapsModes, at, "%u:%u", c.sbsHwMode, c.sbsLowerEnd);
+  else appendf(gCapsModes, sizeof gCapsModes, at, "none");
+  at = 0;
+  gCapsMacs[0] = '\0';
+  for (uint32_t i = 0; i < c.macCount; ++i)
+    appendf(gCapsMacs, sizeof gCapsMacs, at, "%s%u/%u/%#x/%u-%u", i ? "," : "", c.mac[i].hwMode, c.mac[i].phyId,
+            c.mac[i].bands, c.mac[i].low, c.mac[i].high);
+  at = 0;
+  gCapsServices[0] = '\0';
+  for (uint32_t i = 0; i < WmiServiceReady::kServiceWords; ++i)
+    appendf(gCapsServices, sizeof gCapsServices, at, "%s%08x", i ? " " : "", c.services[i]);
+  appendf(gCapsServices, sizeof gCapsServices, at, " ext=%u ext2words=%u", c.extServicesSeen ? 1u : 0u,
+          c.ext2ServiceWords);
+  note("level 6: the hardware modes (id:MAC map): %s", gCapsModes);
+  note("level 6: the MACs (mode/phy/bands/MHz): %s", gCapsMacs);
+  note("level 6: the services (bit n of word n/32 = service n): %s", gCapsServices);
+  owner->setProperty("sm8750-wifi-modes", gCapsModes);
+  owner->setProperty("sm8750-wifi-macs", gCapsMacs);
+  owner->setProperty("sm8750-wifi-services", gCapsServices);
+}
+
 int level6(IOService *owner, PowerState &power, const Options &opt)
 {
   stage(600, "level 6: the copy engine, the host transport and the firmware's messages");
@@ -3158,6 +3202,7 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
        "%u scan channel(s), %u radio(s), chain mask %#x, %u memory request(s)",
        gLink.caps.rfChains, gLink.caps.boardId, gLink.caps.htCaps, gLink.caps.vhtCaps, gLink.caps.heRadio.vht5,
        gLink.caps.sysCaps, gLink.caps.scanChannels, gLink.caps.supportedMacs, gLink.caps.chainMask, gLink.caps.memRequests);
+  publishCapsReport(owner, gLink.caps);
   if (gLink.ready.seen) {
     char mac[24] = {};
     ScanEntry asAddress;

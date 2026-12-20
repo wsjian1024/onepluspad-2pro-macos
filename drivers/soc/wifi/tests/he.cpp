@@ -42,6 +42,10 @@ void testServiceReady11ax()
   assert(wmiParseServiceReady(r, ev.data(), uint32_t(ev.size())));
   assert(r.heBitmapSeen);
   assert(r.he);
+  // Service 98 is bit 2 of word 24 on the wire and bit 2 of word 3 in the packed map; nothing else is set.
+  assert(r.services[98 / 32] == 1u << (98 % 32));
+  for (unsigned i = 0; i < WmiServiceReady::kServiceWords; ++i)
+    if (i != 98 / 32) assert(r.services[i] == 0);
 
   bm[98 / 4] = 0;
   std::vector<uint8_t> evOff;
@@ -150,6 +154,13 @@ void testServiceReadyExt()
   const char *err = wmiParseServiceReadyExt(sr, payload.data(), uint32_t(payload.size()));
   assert(err == nullptr);
   assert(sr.hwMode == 1 && sr.phyMap == 0x7u && sr.hwModeConfig == 0x200u);
+  // Every mode and every MAC row is kept, not only the chosen mode's.
+  assert(sr.modeCount == 2 && sr.modeId[0] == 0 && sr.modePhyMap[0] == 0x1u && sr.modeId[1] == 1 &&
+         sr.modePhyMap[1] == 0x7u);
+  assert(sr.macCount == 4);
+  assert(sr.mac[0].hwMode == 0 && sr.mac[0].phyId == 0 && sr.mac[0].low == 5180 && sr.mac[0].high == 5825);
+  assert(sr.mac[1].hwMode == 1 && sr.mac[1].phyId == 0 && sr.mac[1].bands == 1);
+  assert(sr.mac[3].hwMode == 1 && sr.mac[3].phyId == 2 && sr.mac[3].low == 5955 && sr.mac[3].high == 7115);
   assert(sr.regCapsSeen && sr.regCap1 == 0xaau && sr.regCap2 == 0xbbu && sr.regModes == 0xccu);
   assert(sr.heRadio.phyId == 1 && sr.heRadio.caps.seen);
   assert(sr.heRadio.vht5 == 0x339b79f2u);
@@ -170,6 +181,53 @@ void testServiceReadyExt()
   assert(wmiHeWideNss(0x3u, 2) == 0u);  // 3/4 ratio unsupported
 }
 
+void testServiceReadyExt2Sbs()
+{
+  // An array without the SBS record comes first; the nested WMI_TAG_DBS_OR_SBS_CAP_EXT record sits in a later array.
+  std::vector<uint8_t> payload;
+  pushTlv(payload, kWmiTagServiceReadyExt2Event, std::vector<uint32_t>(16, 0));
+  std::vector<uint8_t> other;
+  pushTlv(other, kWmiTagMacPhyCapabilitiesExt, {1u, 0u, 1u});
+  push32(payload, uint32_t(other.size()) | (uint32_t(kWmiTagArrayStruct) << kWmiTlvTagShift));
+  payload.insert(payload.end(), other.begin(), other.end());
+  std::vector<uint8_t> sbs;
+  pushTlv(sbs, kWmiTagDbsOrSbsCapExt, {5u, 5900u});
+  push32(payload, uint32_t(sbs.size()) | (uint32_t(kWmiTagArrayStruct) << kWmiTlvTagShift));
+  payload.insert(payload.end(), sbs.begin(), sbs.end());
+
+  WmiServiceReady r;
+  assert(wmiParseServiceReadyExt2(r, payload.data(), uint32_t(payload.size())));
+  assert(r.sbsSeen && r.sbsHwMode == 5 && r.sbsLowerEnd == 5900);
+
+  // Without the record nothing is claimed, and a record too short to hold both words is not read.
+  std::vector<uint8_t> none;
+  pushTlv(none, kWmiTagServiceReadyExt2Event, std::vector<uint32_t>(16, 0));
+  std::vector<uint8_t> shortSbs;
+  pushTlv(shortSbs, kWmiTagDbsOrSbsCapExt, {5u});
+  push32(none, uint32_t(shortSbs.size()) | (uint32_t(kWmiTagArrayStruct) << kWmiTlvTagShift));
+  none.insert(none.end(), shortSbs.begin(), shortSbs.end());
+  WmiServiceReady n;
+  assert(!wmiParseServiceReadyExt2(n, none.data(), uint32_t(none.size())));
+  assert(!n.sbsSeen);
+}
+
+void testServiceAvailableMap()
+{
+  // Services 128..255 follow the segment offset, 32 per word; the ARRAY_UINT32 after them starts at 256.
+  std::vector<uint8_t> ev;
+  pushTlv(ev, kWmiTagServiceAvailableEvent, {0u, 1u << 0, 1u << 18, 0u, 1u << 31});
+  pushTlv(ev, kWmiTagArrayUint32, {1u << 3, 0u});
+  WmiServiceReady r;
+  assert(wmiParseServiceAvailable(r, ev.data(), uint32_t(ev.size())));
+  assert(r.extServicesSeen && r.ext2ServiceWords == 2);
+  assert(r.services[128 / 32] & (1u << (128 % 32)));
+  assert(r.services[178 / 32] & (1u << (178 % 32)));
+  assert(r.db2dbm);
+  assert(r.services[255 / 32] & (1u << (255 % 32)));
+  assert(r.services[259 / 32] == 1u << (259 % 32));
+  assert(r.services[0] == 0 && r.services[3] == 0);
+}
+
 }  // namespace
 
 int main()
@@ -177,5 +235,7 @@ int main()
   testServiceReady11ax();
   testPpeBitOrder();
   testServiceReadyExt();
+  testServiceReadyExt2Sbs();
+  testServiceAvailableMap();
   return 0;
 }

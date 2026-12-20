@@ -615,7 +615,7 @@ enum WmiTag : uint32_t {
   kWmiTagHwModeCapabilities = 0x211, kWmiTagSocMacPhyHwModeCaps = 0x212, kWmiTagHalRegCapabilitiesExt = 0x213,
   kWmiTagSocHalRegCapabilities = 0x214, kWmiTagServiceAvailableEvent = 0x22f,
   kWmiTagPdevBandToMac = 0x24b, kWmiTagHeRateSet = 0x285,
-  kWmiTagServiceReadyExt2Event = 0x334, kWmiTagMacPhyCapabilitiesExt = 0x36f,
+  kWmiTagServiceReadyExt2Event = 0x334, kWmiTagMacPhyCapabilitiesExt = 0x36f, kWmiTagDbsOrSbsCapExt = 0x400,
 };
 // WMI_TLV_SERVICE_11AX in wmi_service_ready_event bitmap (4 bits/word, ath12k/wmi.h:2142, wmi.c:679).
 constexpr uint32_t kWmiSvc11ax = 98;
