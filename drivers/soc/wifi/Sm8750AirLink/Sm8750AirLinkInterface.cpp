@@ -5,7 +5,6 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <LogLine.h>
-#include <kern/clock.h>
 #include <net/if.h>
 #include <net/if_media.h>
 #include <net/kpi_interface.h>
@@ -271,7 +270,6 @@ void Sm8750AirLinkInterface::retire()
 
   releaseRxResources();
   queues_.quiesce();
-  probeBpf("retire");
 
   if (started_) {
     IO80211VirtualInterface::stop(controller_);
@@ -301,7 +299,6 @@ void Sm8750AirLinkInterface::retire()
 int Sm8750AirLinkInterface::onTxEthernet(void *context, const uint8_t *frame, uint32_t length)
 {
   auto *self = static_cast<Sm8750AirLinkInterface *>(context);
-  if (self && !__atomic_load_n(&self->retiring_, __ATOMIC_ACQUIRE)) self->probeBpf("tx");
   if (!self || __atomic_load_n(&self->retiring_, __ATOMIC_ACQUIRE) ||
       !self->radioAttached_ || !__atomic_load_n(&self->radioReady_, __ATOMIC_ACQUIRE)) {
     if (self) __atomic_fetch_add(&self->txDataDrop_, 1u, __ATOMIC_RELAXED);
@@ -442,7 +439,6 @@ void Sm8750AirLinkInterface::onRxDrain(OSObject *owner, IOInterruptEventSource *
     unsigned int maxChunks = 2u;
     if (mbuf_allocpacket(MBUF_DONTWAIT, slot.bodyLen, &maxChunks, &m) == 0 && m) {
       if (mbuf_copyback(m, 0, slot.bodyLen, slot.body, MBUF_DONTWAIT) == 0) {
-        self->probeBpf("tap");
         appleBpfTapInput(self, m, sm8750_airlink::kBpfTapTypeAction, slot.actHdr, sm8750_airlink::kActFrmHdrBytes);
         ++self->rxInjected_;
       } else {
@@ -465,7 +461,6 @@ void Sm8750AirLinkInterface::onBsdPoll(OSObject *owner, IOTimerEventSource *time
   auto *self = static_cast<Sm8750AirLinkInterface *>(owner);
   if (!self || __atomic_load_n(&self->retiring_, __ATOMIC_ACQUIRE)) return;
 
-  self->probeBpf("poll");
   if (self->bsdUp_) {
     if (self->queues_.hasPendingTransmit()) self->queues_.pokeTransmit();
     self->syncQueuesAndLink();
@@ -518,15 +513,11 @@ void Sm8750AirLinkInterface::syncQueuesAndLink()
   const bool radioOk = __atomic_load_n(&radioReady_, __ATOMIC_ACQUIRE);
 
   if (enabled && !queuesEnabled_) {
-    probeBpf("enable<");
     queues_.enableQueues();
     queuesEnabled_ = true;
-    probeBpf("enable>");
   } else if (!enabled && queuesEnabled_) {
-    probeBpf("disable<");
     queues_.disableQueues();
     queuesEnabled_ = false;
-    probeBpf("disable>");
     if (linkReportedUp_) {
       (void)appleReportLinkStatus(this, IFM_AVALID, sm8750_airlink::kMediaWifiAuto);
       linkReportedUp_ = false;
@@ -617,47 +608,6 @@ void Sm8750AirLinkInterface::publishDiagnostics()
            __atomic_load_n(&rxDataOk_, __ATOMIC_RELAXED), __atomic_load_n(&rxDataDrop_, __ATOMIC_RELAXED),
            qst.txAccepted, qst.txDropped, qst.rxDelivered, qst.rxDropped);
   setProperty("Sm8750AirLinkDatapath", dpText);
-}
-
-// DIAGNOSTIC, removed with the fix of the sendToBpfTap panic. Reads IO80211VirtualInterface's BPF block (26C62): this+0x128 (used by
-// allocBpfResources 0xfffffff00a6cc0b4), its packet at +0x40 and pool at +0x48 (sendToBpfTap 0xfffffff00a6cd4f8), the
-// packet's buffer count at +0x64 and buffer array at +0x30 (getPacketBufferCount, getDataVirtualAddress). Raw loads only,
-// no lock: sendToBpfTap's +0x30 lock would change the timing being measured. Logs on change and on any bad state.
-void Sm8750AirLinkInterface::probeBpf(const char *where)
-{
-  auto load = [](uintptr_t at) -> uintptr_t { return at ? *reinterpret_cast<const volatile uintptr_t *>(at) : 0u; };
-  BpfSeen now{};
-  now.block = load(reinterpret_cast<uintptr_t>(this) + 0x128u);
-  if (now.block) {
-    const uintptr_t first = load(now.block + 0x40u);
-    now.packet = load(now.block + 0x40u);
-    now.torn = first != now.packet;
-    now.pool = load(now.block + 0x48u);
-  }
-  if (now.packet) {
-    now.count = *reinterpret_cast<const volatile uint32_t *>(now.packet + 0x64u);
-    const uintptr_t buffers = load(now.packet + 0x30u);
-    now.buf0 = now.count >= 1u && buffers && load(buffers) != 0u;
-  }
-  // Only our own pool is called: we hold a reference to it, so it cannot be freed under the call.
-  auto *ours = reinterpret_cast<OSObject *>(queues_.txPool());
-  if (ours && now.pool == reinterpret_cast<uintptr_t>(ours)) now.poolRc = uint32_t(ours->getRetainCount());
-
-  const bool bad = now.torn || (now.packet && (now.count != 1u || !now.buf0));
-  const bool changed = now.block != bpfLast_.block || now.packet != bpfLast_.packet || now.pool != bpfLast_.pool ||
-                       now.count != bpfLast_.count || now.poolRc != bpfLast_.poolRc || now.buf0 != bpfLast_.buf0;
-  if (now.packet && now.packet != bpfLast_.packet) ++bpfPacketGen_;
-  bpfLast_ = now;
-  if (!changed && !bad) return;
-
-  const auto q = queues_.statistics();
-  const char *pool = !now.pool ? "none" : (ours && now.pool == reinterpret_cast<uintptr_t>(ours)) ? "tx" : "other";
-  erhai_log::logf("Sm8750AirLinkInterface: ",
-                  "bpf #%u %s t=%llu block=%u pkt=%u gen=%u n=%u b0=%u torn=%u pool=%s rc=%u q_en=%u en=%u txout=%u inj=%u",
-                  ++bpfSeq_, where, static_cast<unsigned long long>(mach_absolute_time()), unsigned(now.block != 0u),
-                  unsigned(now.packet != 0u), bpfPacketGen_, now.count, unsigned(now.buf0), unsigned(now.torn), pool,
-                  now.poolRc, unsigned(queuesEnabled_), unsigned(appleInterfaceIsEnabled(this)),
-                  q.txAccepted + q.txDropped - q.txCompleted, rxInjected_);
 }
 
 // ---------------------------------------------------------------------- Slot 504: setMacAddress
