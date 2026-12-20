@@ -117,6 +117,7 @@ private:
   void pushSyncFrame();
   void pushMifFrame();
   void publishDiagnostics();
+  void probeBpf(const char *where);
   void releaseRxResources();
   IOReturn failActivate(uint32_t stage, IOReturn status);
 
@@ -145,6 +146,16 @@ private:
   uint32_t radioTplPushed_ = 0u;
   uint32_t radioMifPushed_ = 0u;
   uint32_t radioChannel_ = 0u;  // Last radio-reported channel (atomic, owned by Sm8750Wifi callback)
+
+  // DIAGNOSTIC, removed with the fix of the sendToBpfTap panic: last state of IO80211's BPF scratch packet, touched on loop_ only.
+  struct BpfSeen {
+    uintptr_t block, packet, pool;
+    uint32_t count, poolRc;
+    bool buf0, torn;
+  };
+  BpfSeen bpfLast_{};
+  uint32_t bpfSeq_ = 0u;
+  uint32_t bpfPacketGen_ = 0u;
 
   bool rxWakeAdded_ = false;
   bool bsdPollAdded_ = false;
