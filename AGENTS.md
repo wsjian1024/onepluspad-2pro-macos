@@ -3,6 +3,24 @@
 
 For AI agents preparing a change on behalf of a contributor. [CONTRIBUTING.en.md](CONTRIBUTING.en.md) (Chinese: [CONTRIBUTING.md](CONTRIBUTING.md)) is the sole authority for engineering standards and hard rules; this file does not restate them and covers only the workflow an agent must follow.
 
+## This fork's branches and sync
+
+This repository (`origin`, `wsjian1024/onepluspad-2pro-macos`) is a private fork of [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (`upstream`). Nothing here is sent upstream: no pull requests, no issues on the upstream project. Code only flows from upstream into this fork.
+
+- `main` mirrors `upstream/main`. It only ever moves by fast-forward; never commit to it.
+- `preview` holds all of this fork's work. Develop on `preview`, or on a topic branch cut from it and merged back with `git merge --no-ff`. Push with `git push origin preview`. Never force-push `preview` or rebase published commits.
+- The `upstream` remote is added once by the contributor (agents do not change git configuration):
+  `git remote add upstream https://github.com/yzddmr6/onepluspad-2pro-macos.git`
+- Sync from upstream, in this order:
+  ```sh
+  git fetch upstream
+  git switch main && git merge --ff-only upstream/main && git push origin main
+  git switch preview && git merge main
+  ```
+  Resolve conflicts in that merge commit, rerun the host tests the conflicting paths touch, then push `preview`. If `--ff-only` fails, `main` has local commits: stop and ask the contributor.
+
+The engineering standards, design rules and hard rules of [CONTRIBUTING.en.md](CONTRIBUTING.en.md) still apply to every commit on `preview`. The upstream review process does not: where the sections below say design issue, pull request description, pull request template or `--pr-body`, write the same content into a plan or design note for the contributor instead, and get their go-ahead before writing code that needs a design issue.
+
 ## Before writing code
 
 1. Read [CONTRIBUTING.en.md](CONTRIBUTING.en.md), its [examples](docs/contributing-examples.en.md) and the relevant layout and subsystem rows in [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md). Trace the real call path and every consumer of anything you add, change or rename.
