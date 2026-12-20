@@ -265,7 +265,10 @@ run = "python3 drivers/soc/wifi/tooling/awdl-abi.py self-test"
 name = "wifi-airlink"
 paths = ["drivers/soc/wifi/Sm8750AirLink/", "drivers/soc/wifi/Sm8750AirLink.json", "drivers/soc/wifi/include/"]
 run = '''
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/wifi/Sm8750AirLink -Idrivers/soc/wifi/include drivers/soc/wifi/Sm8750AirLink/tests/airlink_state_host.cpp -o "$OUT/t"
+airlink=drivers/soc/wifi/Sm8750AirLink
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$airlink" -Idrivers/soc/wifi/include "$airlink/tests/airlink_state_host.cpp" -o "$OUT/t"
+"$OUT/t"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$airlink" -I"$airlink/tests/skywalk" "$airlink/tests/airlink_tx_pool_host.cpp" -o "$OUT/t"
 "$OUT/t"
 '''
 

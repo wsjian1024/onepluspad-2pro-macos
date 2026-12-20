@@ -92,16 +92,10 @@ void Sm8750AirLinkInterface::free()
   IO80211VirtualInterface::free();
 }
 
-// Slots 445/446: expose Skywalk packet pools so IO80211VirtualInterface::allocBpfResources()
-// succeeds instead of hitting the stock nullptr default on IO80211SkywalkInterface.
+// Like AppleBCMWLANProximityInterface, lend IO80211 the registered TX pool for its BPF monitor.
 IOSkywalkPacketBufferPool *Sm8750AirLinkInterface::getTxPacketPool()
 {
   return queues_.txPool();
-}
-
-IOSkywalkPacketBufferPool *Sm8750AirLinkInterface::getRxPacketPool()
-{
-  return queues_.rxPool();
 }
 
 // Slot 492 (PAC 0x11b5): stock IO80211VirtualInterface::peerToPeerConfigureIfnet() only sets MTU

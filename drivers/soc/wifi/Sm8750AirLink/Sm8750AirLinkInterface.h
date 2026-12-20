@@ -24,10 +24,9 @@ public:
   IOReturn activate(IOService *controller, IOWorkLoop *loop, const uint8_t macBytes[6]);
   void retire();
 
-  // Overridden IO80211SkywalkInterface / IO80211VirtualInterface slots (22, 445, 446, 492).
+  // Overridden IO80211SkywalkInterface / IO80211VirtualInterface slots (22, 445, 492).
   void free() override;
   IOSkywalkPacketBufferPool *getTxPacketPool() override;
-  IOSkywalkPacketBufferPool *getRxPacketPool() override;
   void configureIfnet() override;
 
   // Inherited pure virtual from IO80211VirtualInterface (slot 504).

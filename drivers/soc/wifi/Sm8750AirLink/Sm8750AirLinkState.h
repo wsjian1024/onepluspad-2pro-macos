@@ -81,6 +81,7 @@ constexpr uint32_t kBpfTapTypeAction = 12u;       // IO80211VirtualInterface::bp
 constexpr unsigned kCapAes = 2u;                  // capabilities[0] bit 2 (checked by AWDLPeerManager::configure)
 constexpr unsigned kCapAesCcm = 3u;
 constexpr unsigned kCapWpa2 = 14u;
+constexpr unsigned kCapActionFrame = 24u;         // 26C62 IO80211VirtualInterface::attachToBpf gates DLT 12
 constexpr unsigned kCapDualBand = 29u;            // capabilities[3] bit 5
 constexpr unsigned kCapAwdl = 32u;                // capabilities[4] bit 0
 constexpr unsigned kCapScanDoneEvent = 46u;       // capabilities[5] bit 6
@@ -360,7 +361,7 @@ inline bool fillCardCapabilities(apple80211_capability_data *out, bool radioRead
   memset(out, 0, sizeof(*out));
   out->version = 1u;
   constexpr unsigned kBits[] = {
-      kCapAes, kCapAesCcm, kCapWpa2, kCapDualBand, kCapAwdl, kCapScanDoneEvent, kCapPeerCountryCode,
+      kCapAes, kCapAesCcm, kCapWpa2, kCapActionFrame, kCapDualBand, kCapAwdl, kCapScanDoneEvent, kCapPeerCountryCode,
   };
   for (unsigned bit : kBits) {
     out->capabilities[bit / 8u] |= static_cast<uint8_t>(1u << (bit % 8u));

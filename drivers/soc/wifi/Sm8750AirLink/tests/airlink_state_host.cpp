@@ -28,7 +28,7 @@ void testControllerHelpers()
   assert(ver.string_len == 17u);
   assert(strcmp(ver.string, "Sm8750AirLink 1.0") == 0);
 
-  // Card capabilities (IOC 12): 0x1c B, bits 2, 3, 14, 29, 32, 46, 47
+  // Card capabilities (IOC 12): 0x1c B, bits 2, 3, 14, 24, 29, 32, 46, 47
   apple80211_capability_data cap{};
   assert(!fillCardCapabilities(nullptr, true));
   assert(!fillCardCapabilities(&cap, false));
@@ -37,6 +37,8 @@ void testControllerHelpers()
   assert((cap.capabilities[0] & (1u << 2)) != 0u);   // AES = 2
   assert((cap.capabilities[0] & (1u << 3)) != 0u);   // AES_CCM = 3
   assert((cap.capabilities[1] & (1u << 6)) != 0u);   // WPA2 = 14
+  // IO80211VirtualInterface::attachToBpf tests byte 7 of the entire reply before bpfAttach(12, 72).
+  assert((reinterpret_cast<const uint8_t *>(&cap)[7] & 1u) != 0u);
   assert((cap.capabilities[3] & (1u << 5)) != 0u);   // DUAL_BAND = 29
   assert((cap.capabilities[4] & (1u << 0)) != 0u);   // AWDL = 32
   assert((cap.capabilities[5] & (1u << 6)) != 0u);   // SCAN_DONE_EVENT = 46

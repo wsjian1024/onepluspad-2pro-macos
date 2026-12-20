@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Four-queue / two-pool Skywalk datapath for Sm8750AirLink (macOS 27.3 / 26C62).
 #include "Sm8750SkywalkQueues.h"
+#include "Sm8750AirLinkState.h"
+#include "Sm8750AirLinkTxPool.h"
 
 #include <IOKit/IOEventSource.h>
 #include <IOKit/IOLib.h>
@@ -10,10 +12,10 @@
 class IOSkywalkRxCompletionQueue;
 class IOSkywalkTxCompletionQueue;
 
-namespace {
+OSDefineMetaClassAndStructors(Sm8750AirLinkTxPool, IOSkywalkPacketBufferPool)
 
 // 32-byte IOSkywalkPacketBufferPool::PoolOptions layout (26C62).
-struct PoolOptions {
+struct IOSkywalkPacketBufferPool::PoolOptions {
   uint32_t packets;
   uint32_t buffers;
   uint32_t capacity;
@@ -22,6 +24,10 @@ struct PoolOptions {
   uint32_t flags;
   uint64_t reserved;
 };
+
+namespace {
+
+using PoolOptions = IOSkywalkPacketBufferPool::PoolOptions;
 static_assert(sizeof(PoolOptions) == 32u, "26C62 PoolOptions size");
 
 using SubmitAction = uint32_t (*)(OSObject *, IOSkywalkTxSubmissionQueue *, IOSkywalkPacket *const *, uint32_t, void *);
@@ -48,8 +54,6 @@ extern "C" IOReturn skywalkAllocPacket(IOSkywalkPacketBufferPool *, uint32_t, IO
     __asm__("__ZN25IOSkywalkPacketBufferPool14allocatePacketEjPP15IOSkywalkPacketj");
 extern "C" void skywalkFreePacket(IOSkywalkPacketBufferPool *, IOSkywalkPacket *)
     __asm__("__ZN25IOSkywalkPacketBufferPool16deallocatePacketEP15IOSkywalkPacket");
-extern "C" IOReturn skywalkPreparePacket(IOSkywalkPacket *, IOEventSource *, uint32_t, uint32_t)
-    __asm__("__ZN15IOSkywalkPacket16prepareWithQueueEP20IOSkywalkPacketQueuejj");
 extern "C" IOReturn skywalkCompletePacket(IOSkywalkPacket *, IOEventSource *, uint32_t, uint32_t)
     __asm__("__ZN15IOSkywalkPacket17completeWithQueueEP20IOSkywalkPacketQueuejj");
 extern "C" IOReturn skywalkSetPacketLength(IOSkywalkPacket *, uint32_t)
@@ -60,8 +64,6 @@ extern "C" IOReturn skywalkSetHeadroom(IOSkywalkPacket *, uint8_t)
     __asm__("__ZN22IOSkywalkNetworkPacket11setHeadroomEh");
 extern "C" IOReturn skywalkSetLinkHeaderLength(IOSkywalkPacket *, uint8_t)
     __asm__("__ZN22IOSkywalkNetworkPacket19setLinkHeaderLengthEh");
-extern "C" uint32_t skywalkPacketBuffers(const IOSkywalkPacket *)
-    __asm__("__ZNK15IOSkywalkPacket20getPacketBufferCountEv");
 extern "C" uint32_t skywalkPacketLength(const IOSkywalkPacket *)
     __asm__("__ZNK15IOSkywalkPacket13getDataLengthEv");
 extern "C" uint16_t skywalkPacketOffset(const IOSkywalkPacket *)
@@ -121,12 +123,14 @@ IOReturn Sm8750SkywalkQueues::open(IOService *owner, IOWorkLoop *loop, SendFn se
   rx_ = static_cast<Frame *>(IOMallocZeroData(sizeof(Frame) * (kRxDepth + 1u)));
   events_ = new Sm8750SkywalkEvents;
 
+  static_assert(sm8750_airlink::kMaxActionBodyBytes <= kCapacity, "BPF monitor must fit a full Action body");
   const PoolOptions txOpts{kTxPoolCount, kTxPoolCount, kCapacity, 1u, kSegmentSize, 0u, 0u};
   const PoolOptions rxOpts{kRxPoolCount, kRxPoolCount, kCapacity, 1u, kSegmentSize, 0u, 0u};
-  txPool_ = skywalkMakePool("sm8750-awdl-tx", owner, 1u, &txOpts);
+  txPool_ = new Sm8750AirLinkTxPool;
   rxPool_ = skywalkMakePool("sm8750-awdl-rx", owner, 1u, &rxOpts);
 
-  if (!rxLock_ || !rx_ || !events_ || !events_->init(owner, this) || !txPool_ || !rxPool_) {
+  if (!txPool_ || !txPool_->initWithName("sm8750-awdl-tx", owner, 1u, &txOpts) ||
+      !rxPool_ || !rxLock_ || !rx_ || !events_ || !events_->init(owner, this)) {
     releaseResources();
     return kIOReturnNoMemory;
   }
@@ -222,9 +226,9 @@ void Sm8750SkywalkQueues::releaseResources()
   }
   if (events_) events_->release();
   events_ = nullptr;
-  if (txPool_) reinterpret_cast<OSObject *>(txPool_)->release();
+  if (txPool_) txPool_->release();
   txPool_ = nullptr;
-  if (rxPool_) reinterpret_cast<OSObject *>(rxPool_)->release();
+  if (rxPool_) rxPool_->release();
   rxPool_ = nullptr;
   if (rx_) IOFreeData(rx_, sizeof(Frame) * (kRxDepth + 1u));
   rx_ = nullptr;
