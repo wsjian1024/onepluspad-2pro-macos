@@ -4,7 +4,7 @@
 
     awdl-abi.py header        [--abi DATA.json] --out DIR
     awdl-abi.py check-kc      [--abi DATA.json] KC.bin
-    awdl-abi.py check-object  [--abi DATA.json] --class Sm8750AirLinkController|Sm8750AirLinkInterface|Sm8750AirLinkInfra OBJECT.o
+    awdl-abi.py check-object  [--abi DATA.json] --class NAME OBJECT.o
     awdl-abi.py check-imports [--abi DATA.json] [--descriptor KEXT.json] KC.bin OBJ1.o [OBJ2.o ...]
     awdl-abi.py self-test     [--abi DATA.json]
     awdl-abi.py show          [--abi DATA.json]
@@ -68,14 +68,19 @@ SUBCLASS_CONTRACTS = {
     'Sm8750AirLinkInterface': {
         'base': 'IO80211AWDLProtocol',
         'required_overrides': frozenset({
+            445,  # getTxPacketPool for IO80211VirtualInterface::allocBpfResources
             492,  # configureIfnet (forces MTU 1500 instead of non-AppleBCMWLANCore 1484 default)
         }),
         'allowed_overrides': frozenset({
             22,   # free
-            445,  # getTxPacketPool (provides Skywalk pool to IO80211VirtualInterface::allocBpfResources)
-            446,  # getRxPacketPool
+            445,  # getTxPacketPool
             492,  # configureIfnet
         }),
+    },
+    'Sm8750AirLinkTxPool': {
+        'base': 'IOSkywalkPacketBufferPool',
+        'required_overrides': frozenset({41}),  # allocatePacket(IOSkywalkPacket **, unsigned int)
+        'allowed_overrides': frozenset({41}),
     },
     'Sm8750AirLinkInfra': {
         'base': 'IO80211InfraProtocol',
@@ -102,6 +107,7 @@ SUBCLASS_CONTRACTS = {
 
 # Verified base classes checked against the donor kernel collection in check-kc.
 KC_CHECK_CLASSES = (
+    'IOSkywalkPacketBufferPool',
     'IO80211Controller',
     'IO80211SkywalkInterface',
     'IO80211VirtualInterface',
@@ -270,6 +276,10 @@ RETURN_TYPES = {
     'getTotalRxUnicastFrames(apple80211_tracker_stats&)': 'void',
     'reportsPerInterfacePeerCacheLimits()': 'bool',
     # IOSkywalk* / IO80211VirtualInterface introduced virtuals
+    'initWithName(char const*, void*, unsigned int, IOSkywalkPacketBufferPool::PoolOptions const*)': 'bool',
+    'initWithName(char const*, OSObject*, unsigned int, IOSkywalkPacketBufferPool::PoolOptions const*)': 'bool',
+    'allocatePacket(IOSkywalkPacket**, unsigned int)': 'IOReturn',
+    'allocatePacket(unsigned int, IOSkywalkPacket**, unsigned int)': 'IOReturn',
     'enable(unsigned int)': 'IOReturn',
     'disable(unsigned int)': 'IOReturn',
     'initBSDInterfaceParameters(ifnet_init_eparams*, sockaddr_dl**)': 'SInt32',
@@ -298,6 +308,7 @@ RETURN_TYPES = {
 # Methods exposed as public: on each generated class so subclasses can override or invoke them
 # without triggering access-control errors (access specifiers never affect mangling or PAC).
 PUBLIC_METHODS = {
+    'IOSkywalkPacketBufferPool': frozenset({'initWithName', 'allocatePacket', 'deallocatePacket'}),
     'IO80211Controller': frozenset({
         'free', 'init', 'configureReport', 'updateReport', 'start', 'stop', 'getWorkLoop',
         'stringFromReturn', 'errnoFromReturn', 'getFeatures', 'newVendorString', 'newModelString',
@@ -356,6 +367,7 @@ def load_abi(path):
     abi = json.loads(Path(path).read_text())
     classes = abi.get('classes', {})
     expected = {
+        'IOSkywalkPacketBufferPool': (55, 39, 0xc0, 0),
         'IO80211Controller': (471, 400, 0x128, 12),
         'IO80211SkywalkInterface': (475, 364, 0x128, 0),
         'IO80211VirtualInterface': (521, 475, 0x130, 1),
@@ -663,6 +675,7 @@ def generate_controller_header(abi):
 
 def generate_awdl_header(abi):
     chain = [
+        ('IOSkywalkPacketBufferPool', 'OSObject', ('PoolOptions',)),
         ('IOSkywalkInterface', 'IOService', ()),
         ('IOSkywalkNetworkInterface', 'IOSkywalkInterface', ('IOSkywalkTSOOptions', 'RegistrationInfo')),
         ('IOSkywalkEthernetInterface', 'IOSkywalkNetworkInterface', ()),
@@ -1361,8 +1374,7 @@ def self_test(abi):
     problems = []
     refused_count = 0
 
-    for cls_name in ('Sm8750AirLinkController', 'Sm8750AirLinkInterface', 'Sm8750AirLinkInfra'):
-        contract = SUBCLASS_CONTRACTS[cls_name]
+    for cls_name, contract in SUBCLASS_CONTRACTS.items():
         base_info = abi['classes'][contract['base']]
         nslots = len(base_info['slots'])
         vtable_sym = f'__ZTV{len(cls_name)}{cls_name}'
@@ -1373,13 +1385,14 @@ def self_test(abi):
         except Refused as exc:
             problems.append(f'{cls_name}: refused valid synthetic vtable: {exc}')
 
-        sample_pure = base_info['pure_slot_indices'][0]
-        sample_inherited = 402 if cls_name == 'Sm8750AirLinkController' else 480
+        sample_override = min(base_info['pure_slot_indices'] or contract['required_overrides'])
+        inherited_samples = {'Sm8750AirLinkController': (402,), 'Sm8750AirLinkTxPool': (42,),
+                             'Sm8750AirLinkInterface': (446, 480), 'Sm8750AirLinkInfra': (480,)}[cls_name]
         cases = {}
 
         # 1. Wrong PAC diversity
         bad = dict(good)
-        bad[sample_pure] = (bad[sample_pure][0], bad[sample_pure][1] ^ 1, True, 0, ARM64_RELOC_AUTHENTICATED_POINTER)
+        bad[sample_override] = (bad[sample_override][0], bad[sample_override][1] ^ 1, True, 0, ARM64_RELOC_AUTHENTICATED_POINTER)
         cases['wrong PAC diversity'] = bad
 
         # 2. Extra virtual method appended beyond base slot count
@@ -1389,35 +1402,33 @@ def self_test(abi):
 
         # 3. Missing slot relocation
         bad = dict(good)
-        del bad[200]
+        del bad[200 if nslots > 200 else inherited_samples[0]]
         cases['missing slot relocation'] = bad
 
         # 4. Pure-virtual residue
         bad = dict(good)
-        bad[sample_pure] = ('___cxa_pure_virtual', bad[sample_pure][1], True, 0, ARM64_RELOC_AUTHENTICATED_POINTER)
+        bad[sample_override] = ('___cxa_pure_virtual', bad[sample_override][1], True, 0, ARM64_RELOC_AUTHENTICATED_POINTER)
         cases['pure-virtual residue'] = bad
 
         # 5. Stolen / unexpected slot override
-        bad = dict(good)
-        bad[sample_inherited] = (
-            f'__ZN{len(cls_name)}{cls_name}6stolenEv',
-            bad[sample_inherited][1], True, 0, ARM64_RELOC_AUTHENTICATED_POINTER,
-        )
-        cases['unexpected slot override'] = bad
+        for slot in inherited_samples:
+            bad = dict(good)
+            bad[slot] = (f'__ZN{len(cls_name)}{cls_name}6stolenEv', *bad[slot][1:])
+            cases[f'unexpected override slot {slot}'] = bad
 
         # 6. Wrong PAC key
         bad = dict(good)
-        bad[sample_pure] = (bad[sample_pure][0], bad[sample_pure][1], True, 1, ARM64_RELOC_AUTHENTICATED_POINTER)
+        bad[sample_override] = (bad[sample_override][0], bad[sample_override][1], True, 1, ARM64_RELOC_AUTHENTICATED_POINTER)
         cases['wrong PAC key'] = bad
 
         # 7. Missing address diversification
         bad = dict(good)
-        bad[sample_pure] = (bad[sample_pure][0], bad[sample_pure][1], False, 0, ARM64_RELOC_AUTHENTICATED_POINTER)
+        bad[sample_override] = (bad[sample_override][0], bad[sample_override][1], False, 0, ARM64_RELOC_AUTHENTICATED_POINTER)
         cases['non-address-diversified pointer'] = bad
 
         # 8. Unsigned relocation
         bad = dict(good)
-        bad[sample_pure] = (bad[sample_pure][0], bad[sample_pure][1], True, 0, ARM64_RELOC_UNSIGNED)
+        bad[sample_override] = (bad[sample_override][0], bad[sample_override][1], True, 0, ARM64_RELOC_UNSIGNED)
         cases['unsigned relocation'] = bad
 
         # 9. Un-rebound slot 16 (_RESERVEDOSMetaClassBase3 instead of Dispatch(IORPC))
@@ -1431,10 +1442,10 @@ def self_test(abi):
         cases['parent deleting destructor in slot 1'] = bad
 
         # 11. Missing required override (e.g. configureIfnet 492, getLogPipes 429, getAssocState 439)
-        req_slot = 492 if cls_name == 'Sm8750AirLinkInterface' else (439 if cls_name == 'Sm8750AirLinkInfra' else 429)
-        bad = dict(good)
-        bad[req_slot] = (base_info['slots'][req_slot][2], bad[req_slot][1], True, 0, ARM64_RELOC_AUTHENTICATED_POINTER)
-        cases[f'missing required override slot {req_slot}'] = bad
+        for req_slot in contract['required_overrides']:
+            bad = dict(good)
+            bad[req_slot] = (base_info['slots'][req_slot][2], *bad[req_slot][1:])
+            cases[f'missing required override slot {req_slot}'] = bad
 
         for label, entries in cases.items():
             try:
@@ -1463,6 +1474,8 @@ def self_test(abi):
             problems.append('header: missing IO80211Controller size static_assert')
         if 'static_assert(sizeof(IO80211AWDLProtocol) == 304' not in awdl_txt:
             problems.append('header: missing IO80211AWDLProtocol size static_assert')
+        if 'static_assert(sizeof(IOSkywalkPacketBufferPool) == 192' not in awdl_txt:
+            problems.append('header: missing IOSkywalkPacketBufferPool size static_assert')
         if 'static_assert(sizeof(IO80211InfraProtocol) == 304' not in infra_txt:
             problems.append('header: missing IO80211InfraProtocol size static_assert')
         if 'virtual void configureIfnet();' not in awdl_txt:
@@ -1556,7 +1569,8 @@ def self_test(abi):
         raise Refused('AWDL ABI gate self-test FAILED: ' + '; '.join(problems))
     return (
         f'AWDL ABI gate self-test PASS: accepted valid Sm8750AirLinkController (471), '
-        f'Sm8750AirLinkInterface (585) & Sm8750AirLinkInfra (690), refused {refused_count} drifted cases, generated headers clean'
+        f'Sm8750AirLinkInterface (585), Sm8750AirLinkTxPool (55) & Sm8750AirLinkInfra (690), '
+        f'refused {refused_count} drifted cases, generated headers clean'
     )
 
 
@@ -1567,7 +1581,7 @@ def main():
     parser.add_argument('--abi', type=Path, default=DEFAULT_ABI)
     parser.add_argument('--out', type=Path, help='header: output directory')
     parser.add_argument('--class', dest='cls_name',
-                        help='check-object: Sm8750AirLinkController, Sm8750AirLinkInterface, or Sm8750AirLinkInfra')
+                        help='check-object: ' + ', '.join(SUBCLASS_CONTRACTS))
     parser.add_argument('--objects', type=Path, nargs='*', default=(), help='check-imports: compiled .o files')
     parser.add_argument('--descriptor', type=Path, help='check-imports: Sm8750AirLink.json descriptor')
     parser.add_argument('--kernel', type=Path, help='check-imports: replacement kernel.macho for com.apple.kernel')
