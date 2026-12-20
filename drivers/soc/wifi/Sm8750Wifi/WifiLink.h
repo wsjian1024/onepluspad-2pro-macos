@@ -447,7 +447,9 @@ inline bool sendPending(Link &link, uint64_t nowMs)
     if (rc == 1) enter(link, kLinkCapability, nowMs);
     break;
   case kLinkSendMacConfig: {
-    const uint32_t modeConfig = link.firmwareModeConfig & ~(1u << 26);  // ASYNC_SBS
+    // The firmware's own MAC policy as it reported it, ASYNC_SBS (bit 26) included: in DBS_OR_SBS that bit is what lets a
+    // 5 GHz low and a 5 GHz high channel run on the two MACs at once.
+    const uint32_t modeConfig = link.firmwareModeConfig;
     rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
       WmiWriter w;
       // SET_MAC_CONFIG directly follows SET_HW_MODE in the WCN7860 command and tag tables.

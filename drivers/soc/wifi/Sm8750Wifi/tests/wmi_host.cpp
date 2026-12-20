@@ -1098,6 +1098,17 @@ static void testRadioSetup()
     CHECK(h.firmware.hwModeSeen && h.firmware.hwModeIndex == 5u);
     CHECK(h.link.caps.modeCount == 2 && h.link.caps.hwMode == 5u);
   }
+  {   // the firmware's MAC policy goes back as it came, ASYNC_SBS (bit 26) included
+    Host h;
+    h.firmware.extModes = {{0u, 0x1u}, {5u, 0x3u}};
+    h.firmware.extFwModeConfig = (1u << 26) | 0x5u;
+    CHECK(h.start());
+    h.begin(LinkOptions{});
+    h.firmware.sendReady();
+    CHECK(h.run(800) == kLinkDone);
+    CHECK(h.firmware.macConfigSeen && h.firmware.macConfigMode == ((1u << 26) | 0x5u));
+    CHECK(h.link.macConfigModeSent == ((1u << 26) | 0x5u));
+  }
   {   // a firmware that also lists DBS gets DBS, the mode ath12k ranks above DBS_OR_SBS
     Host h;
     h.firmware.extModes = {{0u, 0x1u}, {1u, 0x3u}, {5u, 0x3u}};
