@@ -21,6 +21,12 @@ This repository (`origin`, `wsjian1024/onepluspad-2pro-macos`) is a private fork
 
 The engineering standards, design rules and hard rules of [CONTRIBUTING.en.md](CONTRIBUTING.en.md) still apply to every commit on `preview`. The upstream review process does not: where the sections below say design issue, pull request description, pull request template or `--pr-body`, write the same content into a plan or design note for the contributor instead, and get their go-ahead before writing code that needs a design issue.
 
+## Preview upgrades
+
+Follow [preview-update.md](preview-update.md) for every future `preview` upgrade. Before building for an upgrade, tag the exact published `preview` commit with an annotated `{main tag}-preview.{N}`. Use the upstream release tag including its `v` prefix. Start at 1 for each release and increment the highest numeric suffix on `origin`. Push only that tag to `origin` and verify its peeled commit. Never move a tag or backfill past upgrades.
+
+Build the tagged revision on `builder` and deliver the bundle directly to the private `macos-1plus` share. Keep the Mac's private installer backups and logs separate. Preserve both Android and macOS data. Only use `tools/install update` on an explicitly authorised device. Show the read-only plan and obtain explicit approval before `--execute`. Stop on incompatibility or a required `boot_a` change. Verify the running revision after reboot with the contributor's permission.
+
 ## Before writing code
 
 1. Read [CONTRIBUTING.en.md](CONTRIBUTING.en.md), its [examples](docs/contributing-examples.en.md) and the relevant layout and subsystem rows in [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md). Trace the real call path and every consumer of anything you add, change or rename.
